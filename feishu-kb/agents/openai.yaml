@@ -1,0 +1,4 @@
+interface:
+  display_name: "飞书个人知识库"
+  short_description: "结合个人飞书笔记查找历史依据、复盘进展并按要求维护知识库"
+  default_prompt: "请用 $feishu-kb 根据我的目标和近期记录，列出最值得继续做的事并附原文依据。"
