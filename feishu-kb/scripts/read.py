@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import urllib.request
 from pathlib import Path
 
 CLI = Path(os.environ["APPDATA"]) / "npm/node_modules/@larksuite/cli/bin/lark-cli.exe"
@@ -14,13 +15,24 @@ PAGES = (
 )
 
 
-# 通过已绑定的用户身份调用只读接口，只显示便于排错的信息。
-def read_feishu(*args):
+# 沿用 Windows 为飞书配置的网络出口，只影响当前 CLI 进程。
+def cli_env():
+    env = os.environ.copy()
+    if not env.get("HTTPS_PROXY"):
+        proxy = urllib.request.getproxies().get("https")
+        if proxy and not urllib.request.proxy_bypass("accounts.feishu.cn"):
+            env["HTTPS_PROXY"] = proxy
+    return env
+
+
+# 通过已绑定的用户身份调用接口，只显示便于排错的信息。
+def feishu(*args, body=None):
     command = [CLI, "--profile", "personal-docs", *args, "--as", "user"]
     try:
-        result = subprocess.run(command, capture_output=True, timeout=60)
+        result = subprocess.run(command, capture_output=True, timeout=60, env=cli_env(),
+                                input=body.encode("utf-8") if body is not None else None)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        raise SystemExit(f"飞书 CLI 无法运行或超时，请检查安装和网络。{exc.__class__.__name__}") from exc
+        raise RuntimeError(f"飞书 CLI 无法运行或超时，请检查安装和网络。{exc.__class__.__name__}") from exc
 
     for raw in (result.stdout, result.stderr):
         if not raw.strip():
@@ -33,8 +45,8 @@ def read_feishu(*args):
             return reply["data"]
         error = reply.get("error") or {}
         message = re.sub(r"https?://\S+|[A-Za-z0-9_-]{22,}", "[隐藏]", error.get("message", ""))
-        raise SystemExit(f"飞书读取失败 {error.get('type', '')} {error.get('code', '')} {message[:220]}")
-    raise SystemExit(f"飞书未返回可用数据，退出码 {result.returncode}。请检查网络和 personal-docs 登录状态。")
+        raise RuntimeError(f"飞书操作失败 {error.get('type', '')} {error.get('code', '')} {message[:220]}")
+    raise RuntimeError(f"飞书未返回可用数据，退出码 {result.returncode}。请检查网络和 personal-docs 登录状态。")
 
 
 # 在指定层级查找唯一同名节点，避免选中其他知识库里的笔记。
@@ -44,7 +56,7 @@ def node_token(title, parent=None):
         params["parent_node_token"] = parent
     matches = []
     while True:
-        page = read_feishu("wiki", "nodes", "list", "--params", json.dumps(params))
+        page = feishu("wiki", "nodes", "list", "--params", json.dumps(params))
         matches.extend(item["node_token"] for item in page.get("items", [])
                        if item["title"] == title)
         if not page.get("has_more"):
@@ -96,7 +108,7 @@ def main():
     if args.search is not None:
         if args.page or args.find or not args.search.strip():
             parser.error("--search 只接受独立的非空搜索词")
-        data = read_feishu("drive", "+search", "--mine", "--query", args.search,
+        data = feishu("drive", "+search", "--mine", "--query", args.search,
                            "--page-size", "20", "--sort", "edit_time")
         rows = data.get("results", [])
         print(f"本页 {len(rows)} 条，后续页{'有' if data.get('has_more') else '无'}")
@@ -112,7 +124,7 @@ def main():
     url = re.split(r"[?#]", url)[0]
     if not re.fullmatch(r"https://[a-zA-Z0-9-]+\.feishu\.cn/(?:wiki|docx|docs)/[a-zA-Z0-9_-]+/?", url):
         parser.error("请提供核心页名或飞书文档链接")
-    doc = read_feishu("docs", "+fetch", "--doc", url, "--doc-format", "markdown")["document"]
+    doc = feishu("docs", "+fetch", "--doc", url, "--doc-format", "markdown")["document"]
     print(url)
     if args.find:
         excerpts(doc["content"], [word.casefold() for word in args.find])
@@ -121,4 +133,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except RuntimeError as error:
+        raise SystemExit(str(error)) from error
