@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import kb
+import archive
 import map_update
 import semantic
 import numpy as np
@@ -19,6 +20,29 @@ def meta(title, token):
 
 
 class KnowledgeTests(unittest.TestCase):
+    # 搜索漏项只补同一私人目录中已登记的原文，不能带回删除、跨库或未授权的页面。
+    def test_saved_topics(self):
+        directory = Path(archive.key("private"))
+        event = dict(space=directory.name, parent="series")
+        tokens = ["found", "absent", "deleted", "moved", "shortcut", "other"]
+        events = {t: dict(event, url="https://www.feishu.cn/wiki/" + t) for t in tokens}
+        events["old"] = dict(url="old")
+        events["foreign"] = dict(event, space="another", parent="other", url="other")
+        node = dict(title="原文", parent_node_token="series", node_type="origin",
+                    obj_type="docx", space_id="private", obj_edit_time=12)
+        rows = [dict(node, node_token=t) for t in ("absent", "found", "unregistered")]
+        rows += [dict(node, node_token="moved", parent_node_token="elsewhere"),
+                 dict(node, node_token="shortcut", node_type="shortcut"),
+                 dict(node, node_token="other", space_id="team")]
+        docs = {archive.key("found"): meta("已有", "found")}
+        with patch.object(Path, "exists", return_value=True), patch("archive.load", return_value={"events": events}), \
+             patch("archive.children", return_value=rows) as listing:
+            archive.include_saved_topics(directory, docs)
+            listing.assert_called_once_with("series")
+        self.assertEqual(set(docs), {archive.key("found"), archive.key("absent")})
+        self.assertEqual(docs[archive.key("found")]["title"], "已有")
+        self.assertEqual(docs[archive.key("absent")]["edited"], "12")
+
     # 保证长段完整切分、同名标题随月份归属并排除链接。
     def test_split(self):
         parts = list(semantic.paragraphs("# 月记\n## 1201\n" + "球" * 550 +

@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.dat
+*.note
+*.sqlite*
+*.jsonl
+rules.json
+.env

@@ -10,7 +10,7 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from read import feishu, node_token
+from read import children, feishu, node_token
 
 ROOT = Path(os.environ["LOCALAPPDATA"]) / "feishu-kb"
 
@@ -91,6 +91,27 @@ def library():
     return directory, home, target
 
 
+# 搜索可能漏列已入库的专题，只从登记过的私人目录补查对应原文。
+def include_saved_topics(directory, docs):
+    state = ROOT / "capture" / "state.dat"
+    if not state.exists():
+        return
+    missing = {}
+    for event in load(state)["events"].values():
+        if event.get("space") != directory.name or not event.get("parent"):
+            continue
+        token = event["url"].rstrip("/").split("/")[-1]
+        if key(token) not in docs:
+            missing.setdefault(event["parent"], {})[token] = event["url"]
+    for parent, urls in missing.items():
+        for node in children(parent):
+            token = node["node_token"]
+            if (token in urls and node["parent_node_token"] == parent and key(node["space_id"]) == directory.name
+                    and node["node_type"] == "origin" and node["obj_type"] == "docx"):
+                docs[key(token)] = dict(title=node["title"], url=urls[token], kind="DOCX",
+                                        edited=str(node["obj_edit_time"]))
+
+
 # 仅更新新增或改过的原文，索引页不回流，失败文档留给下次补齐。
 def harvest(directory, home, target, previous):
     docs, total = inventory("create_time")
@@ -100,6 +121,7 @@ def harvest(directory, home, target, previous):
         docs.update(extra)
         if len(docs) < total - 1:
             raise RuntimeError("两个排序的合并结果仍有缺口，保留原索引和地图。")
+    include_saved_topics(directory, docs)
     for token in (home, target):
         if key(token) not in docs:
             raise RuntimeError("搜索未列出私人首页或地图，停止同步。")

@@ -87,7 +87,9 @@ def build(directory, docs, previous):
     old_vectors = matrix(previous)
     for uid, meta in docs.items():
         note = load(directory / (uid + ".note"))
-        parts = list(dict.fromkeys(paragraphs(note["content"], meta["title"])))
+        parts = list(paragraphs(note["content"], meta["title"]))
+        if not any(text.startswith("知识记录 ") for _, text in parts):
+            parts = list(dict.fromkeys(parts))
         # 仅有标题的目录页、表格和附件仍然可以按标题找回。
         for section, text in parts or [("", "")]:
             item = (uid, section, text)
@@ -116,6 +118,26 @@ def matrix(index):
     return np.frombuffer(base64.b64decode(index.get("vectors", "")), dtype=np.float16).reshape(-1, 512).astype(np.float32)
 
 
+# 从带来源的追加记录中找出同一专题最近一次反馈，避免只召回旧猜想。
+def latest_evidence(rows):
+    latest, status, reason, previous = {}, "", "", None
+    for uid, section, text in rows:
+        group = (uid, section)
+        if group != previous:
+            status, reason, previous = "", "", group
+        if text.startswith("验证状态｜"):
+            status = text
+        elif text.startswith("更正原因｜"):
+            reason = text
+        elif re.match(r"来源｜\d{4}-\d{2}-\d{2} · 本机会话 .+ · 专题 ", text):
+            if text[3:13] >= latest.get(group, ("",))[0]:
+                latest[group] = (text[3:13], " ".join(filter(None, (status, reason, text))))
+            status, reason = "", ""
+        elif text.startswith("知识记录 "):
+            status, reason = "", ""
+    return latest
+
+
 # 在全部段落上计算语义相似度，保留直接命中的专有名词。
 def matches(index, query, count):
     q = encode([query, "为这个句子生成表示以用于检索相关文章：" + query]).mean(axis=0)
@@ -133,15 +155,26 @@ def matches(index, query, count):
     frequencies = Counter(term for row in hits for term in row)
     for i, row in enumerate(hits):
         scores[i] += min(0.15, 0.012 * sum(np.log(len(hits) / frequencies[t]) for t in row))
-    for i in np.argsort(-scores)[:count]:
+    latest = latest_evidence(index["rows"])
+    for i in np.argsort(-scores):
         uid, section, text = index["rows"][i]
+        if (uid, section) in latest and text.startswith(("知识记录 ", "来源｜")):
+            continue
+        if (uid, section) in latest:
+            evidence = latest[uid, section][1]
+            text = ("" if text in evidence else text + "\n") + "最近记录｜" + evidence
         yield index["docs"][uid], section, text
+        count -= 1
+        if count == 0:
+            break
 
 
 # 从新增段落选择有内容的原句，查找另一篇笔记里语义相近的证据。
 def extract(index, added):
     docs, rows, vectors = index["docs"], index["rows"], matrix(index)
-    valid = np.array([len(t) >= 14 and docs[u]["title"] not in PAGES for u, _, t in rows])
+    valid = np.array([len(t) >= 14 and not t.startswith(("来源｜", "知识记录 "))
+                      and docs[u]["title"] not in PAGES and "验收｜虚构样例" not in docs[u]["title"]
+                      for u, _, t in rows])
     sources = np.array([r[0] for r in rows])
     ranked = sorted((i for i in added if valid[i]),
                     key=lambda i: (int(docs[rows[i][0]]["edited"]),

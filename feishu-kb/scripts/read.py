@@ -49,19 +49,27 @@ def feishu(*args, body=None):
     raise RuntimeError(f"飞书未返回可用数据，退出码 {result.returncode}。请检查网络和 personal-docs 登录状态。")
 
 
-# 在指定层级查找唯一同名节点，避免选中其他知识库里的笔记。
-def node_token(title, parent=None):
+# 分页读取私人目录的直接子节点。
+def children(parent=None):
     params = {"space_id": "my_library", "page_size": 50}
     if parent:
         params["parent_node_token"] = parent
-    matches = []
+    seen = set()
     while True:
         page = feishu("wiki", "nodes", "list", "--params", json.dumps(params))
-        matches.extend(item["node_token"] for item in page.get("items", [])
-                       if item["title"] == title)
+        yield from page.get("items", [])
         if not page.get("has_more"):
             break
-        params["page_token"] = page["page_token"]
+        token = page.get("page_token")
+        if not token or token in seen:
+            raise RuntimeError("私人目录分页不完整。")
+        seen.add(token)
+        params["page_token"] = token
+
+
+# 在指定层级查找唯一同名节点，避免选中其他知识库里的笔记。
+def node_token(title, parent=None):
+    matches = [item["node_token"] for item in children(parent) if item["title"] == title]
     if len(matches) != 1:
         raise SystemExit(f"找到 {len(matches)} 个「{title}」，请检查个人文档库的目录或直接提供链接。")
     return matches[0]
